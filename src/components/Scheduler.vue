@@ -441,7 +441,7 @@ const config = reactive({
   // Строки кондо и групп сплошной полосой, в цвет заголовка (.dp-row-condo, .dp-row-group)
   onBeforeCellRender: (args) => {
     if (args.cell.isParent) {
-      args.cell.properties.backColor = String(args.cell.resource).startsWith('condo:') ? '#d2dbec' : '#e2e7f0';
+      args.cell.properties.backColor = String(args.cell.resource).startsWith('condo:') ? '#d2dbec' : '#c8ebd2';
     }
   },
   onBeforeRowHeaderRender: (args) => {
@@ -1226,7 +1226,7 @@ onMounted(async () => {
   font-weight: 600;
   font-size: 12px;
   color: #344054;
-  background: #e2e7f0;
+  background: #c8ebd2;
 }
 /* Длинное название переносится по ширине колонки (высоту строки считает layoutRowHeaders) */
 :deep(.dp-row-condo .scheduler_default_rowheader_inner_text),
