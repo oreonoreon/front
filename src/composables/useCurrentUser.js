@@ -7,6 +7,8 @@ export const PERMISSIONS = {
     calendarRead: "calendar.read",
     calendarWrite: "calendar.write",
     todayRead: "today.read",
+    checkinMark: "checkin.mark",                  // кнопка «Гость заехал» во вкладке «Сегодня»
+    checkinNotifyOwner: "checkin.notify_owner",   // после отметки — WhatsApp собственнику
     cleaningManage: "cleaning.manage",
     reportsRead: "reports.read",
     bookingFieldAll: "booking.field.all",

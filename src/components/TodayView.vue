@@ -91,6 +91,30 @@
                   <span class="price-tag booking-price">{{ b.reservation_info?.payment_on_checkin ?? 0 }}฿</span>
                   <span class="price-deposit">{{ t('deposit') }}: {{ b.reservation_info?.deposit ?? 0 }} {{ b.reservation_info?.deposit_currency || 'USD' }}</span>
                 </div>
+                <!-- Гость заехал / WhatsApp собственнику -->
+                <div v-if="canMarkCheckIn" class="card-checkin-row" @click.stop>
+                  <span v-if="isCheckedIn(b)" class="checked-in-badge">✓ {{ t('guestCheckedIn') }}</span>
+                  <button
+                    v-else
+                    type="button"
+                    class="checkin-btn"
+                    :disabled="!canCheckInNow(b) || checkInLoading[b.id]"
+                    :title="canCheckInNow(b) ? '' : t('checkInTooEarly')"
+                    @click="markCheckedIn(b)"
+                  >
+                    {{ checkInLoading[b.id] ? t('saving') : t('guestCheckedIn') }}
+                  </button>
+                  <button
+                    v-if="isCheckedIn(b) && canNotifyOwner"
+                    type="button"
+                    class="wa-btn"
+                    :disabled="checkInLoading[b.id]"
+                    :title="t('notifyOwner')"
+                    @click="notifyOwner(b)"
+                  >
+                    WhatsApp
+                  </button>
+                </div>
               </div>
             </template>
 
@@ -341,9 +365,39 @@
       </div>
     </Teleport>
 
-    <!-- Toast: скопировано в буфер -->
+    <!-- Сообщение собственнику: если собственников несколько или браузер не дал открыть WhatsApp сам -->
+    <Teleport to="body">
+      <div v-if="ownerModal.visible" class="modal-overlay" @click.self="closeOwnerModal">
+        <div class="modal-card owner-card">
+          <div class="modal-header">
+            <h3>{{ t('notifyOwner') }}</h3>
+            <button class="modal-close" @click="closeOwnerModal">&times;</button>
+          </div>
+          <div class="modal-body">
+            <div v-for="m in ownerModal.messages" :key="m.user_id" class="owner-item">
+              <div class="owner-head">
+                <span class="owner-name">{{ m.name }}</span>
+                <span class="owner-phone">{{ m.phone || t('noOwnerPhone') }}</span>
+              </div>
+              <pre class="owner-text">{{ m.text }}</pre>
+              <a
+                v-if="m.url"
+                :href="m.url"
+                target="_blank"
+                rel="noopener"
+                class="btn wa-link"
+                @click="closeOwnerModal"
+              >{{ t('openWhatsApp') }}</a>
+              <div v-else class="form-error">{{ t('badOwnerPhone') }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- Toast -->
     <transition name="fade">
-      <div v-if="copyToast" class="copy-toast">{{ t('copiedToClipboard') }}</div>
+      <div v-if="toastText" class="copy-toast">{{ toastText }}</div>
     </transition>
   </div>
 </template>
@@ -351,6 +405,7 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import api from '../api.js'
+import { useCurrentUser, PERMISSIONS } from '../composables/useCurrentUser'
 import VueTimepicker from 'vue3-timepicker'
 import 'vue3-timepicker/dist/VueTimepicker.css'
 
@@ -399,6 +454,15 @@ const translations = {
     confirmDeleteText: 'Это действие нельзя будет отменить.',
     confirmDeleteOk: 'Удалить',
     deleteError: 'Ошибка удаления',
+    guestCheckedIn: 'Гость заехал',
+    checkInTooEarly: 'Отметить заезд можно с дня заезда',
+    checkInError: 'Ошибка отметки заезда',
+    notifyOwner: 'Сообщение собственнику',
+    noOwner: 'У апартаментов нет собственника — назначьте его в админке',
+    noOwnerPhone: 'нет телефона',
+    badOwnerPhone: 'У собственника не указан телефон в международном формате',
+    openWhatsApp: 'Открыть WhatsApp',
+    ownerMessageError: 'Не удалось подготовить сообщение',
   },
   en: {
     today: 'Today',
@@ -440,6 +504,15 @@ const translations = {
     confirmDeleteText: 'This action cannot be undone.',
     confirmDeleteOk: 'Delete',
     deleteError: 'Delete error',
+    guestCheckedIn: 'Guest checked in',
+    checkInTooEarly: 'Check-in can be marked from the check-in day',
+    checkInError: 'Check-in error',
+    notifyOwner: 'Message to the owner',
+    noOwner: 'The apartment has no owner — assign one in the admin panel',
+    noOwnerPhone: 'no phone',
+    badOwnerPhone: 'The owner has no phone in international format',
+    openWhatsApp: 'Open WhatsApp',
+    ownerMessageError: 'Could not prepare the message',
   },
 }
 
@@ -580,13 +653,93 @@ function onNewCleaningClick(date) {
   openCreateCleaning(date)
 }
 
-const copyToast = ref(false)
-let copyToastTimer = null
+const toastText = ref('')
+let toastTimer = null
+
+function showToast(text, ms = 2000) {
+  toastText.value = text
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { toastText.value = '' }, ms)
+}
 
 function showCopyToast() {
-  copyToast.value = true
-  clearTimeout(copyToastTimer)
-  copyToastTimer = setTimeout(() => { copyToast.value = false }, 2000)
+  showToast(t('copiedToClipboard'))
+}
+
+// ─── Гость заехал / WhatsApp собственнику ───
+const { can, canSeeField } = useCurrentUser()
+// без поля statuses не видно, отмечен ли заезд, поэтому кнопку не показываем
+const canMarkCheckIn = can(PERMISSIONS.checkinMark) && canSeeField('statuses')
+const canNotifyOwner = can(PERMISSIONS.checkinNotifyOwner)
+const checkInLoading = reactive({})
+
+function isCheckedIn(b) {
+  return (b.statuses || []).some(s => s.status_code === 'guest_checked_in')
+}
+
+// Отметить заезд можно с дня заезда; окончательно это проверяет бэкенд
+function canCheckInNow(b) {
+  const day = String(b.reservation_info?.actual_check_in || b.check_in || '').slice(0, 10)
+  return !day || todayString() >= day
+}
+
+function errorMessage(e, fallback) {
+  return e.response?.data?.message || (typeof e.response?.data === 'string' && e.response.data) || e.message || fallback
+}
+
+async function markCheckedIn(b) {
+  if (checkInLoading[b.id]) return
+  checkInLoading[b.id] = true
+  try {
+    const { data } = await api.post(`/calendar/reservations/${b.id}/check-in`)
+    if (data.statuses) b.statuses = data.statuses
+    if (canNotifyOwner) openOwnerMessages(data.owner_messages, data.owner_messages_error)
+  } catch (e) {
+    showToast(errorMessage(e, t('checkInError')), 4000)
+  } finally {
+    checkInLoading[b.id] = false
+  }
+}
+
+async function notifyOwner(b) {
+  if (checkInLoading[b.id]) return
+  checkInLoading[b.id] = true
+  try {
+    const { data } = await api.get(`/calendar/reservations/${b.id}/owner-messages`)
+    openOwnerMessages(data)
+  } catch (e) {
+    showToast(errorMessage(e, t('ownerMessageError')), 4000)
+  } finally {
+    checkInLoading[b.id] = false
+  }
+}
+
+const ownerModal = reactive({ visible: false, messages: [] })
+
+// Один собственник с телефоном — сразу открываем WhatsApp. Если собственников несколько,
+// у кого-то нет телефона или браузер заблокировал новое окно — показываем выбор.
+function openOwnerMessages(messages, error) {
+  if (error) {
+    showToast(error, 4000)
+    return
+  }
+  if (!messages?.length) {
+    showToast(t('noOwner'), 4000)
+    return
+  }
+  if (messages.length === 1 && messages[0].url) {
+    const win = window.open(messages[0].url, '_blank')
+    if (win) {
+      win.opener = null
+      return
+    }
+  }
+  ownerModal.messages = messages
+  ownerModal.visible = true
+}
+
+function closeOwnerModal() {
+  ownerModal.visible = false
 }
 
 function buildDayInfoText(date) {
@@ -863,7 +1016,7 @@ onUnmounted(() => {
   window.removeEventListener('resize', onResize)
   document.removeEventListener('click', closeAddMenu)
   clearTimeout(resizeTimer)
-  clearTimeout(copyToastTimer)
+  clearTimeout(toastTimer)
   clearInterval(autoRefreshTimer)
 })
 
@@ -1434,6 +1587,127 @@ function timeSortValue(isoStr) {
   background: #f2f4f7;
   border-radius: 6px;
   padding: 2px 8px;
+}
+
+/* ─── Гость заехал / WhatsApp ─── */
+.card-checkin-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  cursor: default;
+}
+
+.checkin-btn {
+  flex: 1;
+  padding: 7px 12px;
+  border: none;
+  border-radius: 10px;
+  background: #12b76a;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s;
+}
+
+.checkin-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.checkin-btn:disabled {
+  background: #d0d5dd;
+  color: #667085;
+  cursor: not-allowed;
+}
+
+.checked-in-badge {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  color: #027a48;
+  background: #ecfdf3;
+  border-radius: 10px;
+  padding: 7px 10px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.wa-btn {
+  padding: 7px 12px;
+  border: 1px solid #25d366;
+  border-radius: 10px;
+  background: #fff;
+  color: #128c4a;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wa-btn:hover:not(:disabled) {
+  background: #f0fdf4;
+}
+
+.wa-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.owner-card {
+  max-width: 440px;
+  overflow-y: auto;
+}
+
+.owner-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.owner-item + .owner-item {
+  border-top: 1px solid #f2f4f7;
+  padding-top: 16px;
+}
+
+.owner-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.owner-name {
+  font-weight: 700;
+  color: #1d2939;
+}
+
+.owner-phone {
+  color: #667085;
+}
+
+.owner-text {
+  margin: 0;
+  padding: 10px 12px;
+  background: #f9fafb;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 13px;
+  color: #344054;
+  white-space: pre-wrap;
+}
+
+.wa-link {
+  align-self: flex-start;
+  background: #25d366;
+  color: #fff;
+  text-decoration: none;
+}
+
+.wa-link:hover {
+  filter: brightness(1.05);
 }
 
 /* ─── Карточка уборки ─── */
