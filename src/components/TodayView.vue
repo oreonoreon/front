@@ -87,9 +87,17 @@
                 </div>
                 <div v-if="b.reservationDescription" class="card-desc">{{ getDescription(b.reservationDescription) }}</div>
                 <div v-if="b.electricity_and_water_payment" class="card-electricity">⚡ {{ getElectricityPaymentText(b.electricity_and_water_payment) }}</div>
+                <div v-if="movedFromLine(b.settlement, lang) || movedToLine(b.settlement, lang)" class="card-move">
+                  <div v-if="movedFromLine(b.settlement, lang)">⇄ {{ movedFromLine(b.settlement, lang) }}</div>
+                  <div v-if="movedToLine(b.settlement, lang)">⇄ {{ movedToLine(b.settlement, lang) }}</div>
+                </div>
                 <div class="card-bottom">
-                  <span class="price-tag booking-price">{{ b.reservation_info?.payment_on_checkin ?? 0 }}฿</span>
-                  <span class="price-deposit">{{ t('deposit') }}: {{ b.reservation_info?.deposit ?? 0 }} {{ b.reservation_info?.deposit_currency || 'USD' }}</span>
+                  <span class="price-tag booking-price">{{ checkInPayment(b, lang).amount }}฿ {{ checkInPayment(b, lang).from }}</span>
+                  <span v-if="b.settlement?.moved_from" class="price-deposit">{{ depositTakenText(lang) }}</span>
+                  <span v-else class="price-deposit">{{ t('deposit') }}: {{ b.reservation_info?.deposit ?? 0 }} {{ b.reservation_info?.deposit_currency || 'USD' }}</span>
+                </div>
+                <div v-if="paymentLines(b.settlement, lang).length" class="card-payment">
+                  <div v-for="line in paymentLines(b.settlement, lang)" :key="line">{{ line }}</div>
                 </div>
                 <!-- Гость заехал / WhatsApp собственнику -->
                 <div v-if="canMarkCheckIn" class="card-checkin-row" @click.stop>
@@ -146,6 +154,7 @@
                 </div>
                 <div v-if="b.reservationDescription" class="card-desc">{{ getDescription(b.reservationDescription) }}</div>
                 <div v-if="b.electricity_and_water_payment" class="card-electricity">⚡ {{ getElectricityPaymentText(b.electricity_and_water_payment) }}</div>
+                <div v-if="b.settlement?.moved_to" class="card-move">⇄ {{ movedToLine(b.settlement, lang) }} — {{ depositKeepText(lang) }}</div>
                 <div class="card-bottom">
                   <span class="price-deposit">{{ t('deposit') }}: {{ b.reservation_info?.deposit ?? 0 }} {{ b.reservation_info?.deposit_currency || 'USD' }}</span>
                 </div>
@@ -406,6 +415,9 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import api from '../api.js'
 import { useCurrentUser, PERMISSIONS } from '../composables/useCurrentUser'
+import {
+  checkInPayment, paymentLines, movedFromLine, movedToLine, depositTakenText, depositKeepText,
+} from '../composables/settlement'
 import VueTimepicker from 'vue3-timepicker'
 import 'vue3-timepicker/dist/VueTimepicker.css'
 
@@ -765,7 +777,14 @@ function buildDayInfoText(date) {
       }
       if (b.reservationDescription) lines.push(getDescription(b.reservationDescription))
       if (b.electricity_and_water_payment) lines.push(`⚡ ${getElectricityPaymentText(b.electricity_and_water_payment)}`)
-      lines.push(`${b.reservation_info?.payment_on_checkin ?? 0}฿ | ${t('deposit')}: ${b.reservation_info?.deposit ?? 0} ${b.reservation_info?.deposit_currency || 'USD'}`)
+      const s = b.settlement
+      ;[movedFromLine(s, lang.value), movedToLine(s, lang.value)].filter(Boolean).forEach((line) => lines.push(`⇄ ${line}`))
+      const payment = checkInPayment(b, lang.value)
+      const deposit = s?.moved_from
+        ? depositTakenText(lang.value)
+        : `${t('deposit')}: ${b.reservation_info?.deposit ?? 0} ${b.reservation_info?.deposit_currency || 'USD'}`
+      lines.push(`${[`${payment.amount}฿`, payment.from].filter(Boolean).join(' ')} | ${deposit}`)
+      lines.push(...paymentLines(s, lang.value))
     })
   }
 
@@ -782,6 +801,7 @@ function buildDayInfoText(date) {
       lines.push(`${formatDateShort(b.check_in)} → ${formatDateShort(b.check_out)} (${b.days} ${t('nights')})`)
       if (b.reservationDescription) lines.push(getDescription(b.reservationDescription))
       if (b.electricity_and_water_payment) lines.push(`⚡ ${getElectricityPaymentText(b.electricity_and_water_payment)}`)
+      if (b.settlement?.moved_to) lines.push(`⇄ ${movedToLine(b.settlement, lang.value)} — ${depositKeepText(lang.value)}`)
       lines.push(`${t('deposit')}: ${b.reservation_info?.deposit ?? 0} ${b.reservation_info?.deposit_currency || 'USD'}`)
     })
   }
@@ -1587,6 +1607,24 @@ function timeSortValue(isoStr) {
   background: #f2f4f7;
   border-radius: 6px;
   padding: 2px 8px;
+}
+
+/* ─── Переезд и расчёт с гостем ─── */
+.card-move {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: #eef4ff;
+  color: #3538cd;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.card-payment {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #475467;
 }
 
 /* ─── Гость заехал / WhatsApp ─── */

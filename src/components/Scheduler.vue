@@ -75,7 +75,7 @@
             <span class="info-value">{{ selectedGuest.tag.reservation_info.prepayment }}</span>
           </div>
           <div class="info-row" >
-            <span class="info-label">{{ t('paymentOnCheckin') }}</span>
+            <span class="info-label">{{ t(hasSettlementInfo(selectedGuest.tag.settlement) ? 'remainingHere' : 'paymentOnCheckin') }}</span>
             <span class="info-value">{{ selectedGuest.tag.reservation_info.payment_on_checkin }}</span>
           </div>
           <div class="info-row" v-if="selectedGuest.tag.reservation_info.actual_check_in">
@@ -86,6 +86,27 @@
             <span class="info-label">{{ t('actualCheckOut') }}</span>
             <span class="info-value">{{ selectedGuest.tag.reservation_info.actual_check_out }}</span>
           </div>
+        </div>
+
+        <div class="info-section" v-if="hasSettlementInfo(selectedGuest.tag?.settlement)">
+          <div class="info-section-title">{{ t('sectionSettlement') }}</div>
+          <div class="info-row" v-if="!selectedGuest.tag.settlement.paid_with">
+            <span class="info-label">{{ t('toCollect') }}</span>
+            <span class="info-value">
+              {{ money(checkInPayment(selectedGuest.tag, lang).amount) }}฿ {{ checkInPayment(selectedGuest.tag, lang).from }}
+            </span>
+          </div>
+          <p class="info-description" v-for="line in paymentLines(selectedGuest.tag.settlement, lang)" :key="line">{{ line }}</p>
+          <button
+              v-if="selectedGuest.tag.settlement.moved_from"
+              type="button" class="move-link"
+              @click="showBooking(selectedGuest.tag.settlement.moved_from.id)"
+          >⇄ {{ movedFromLine(selectedGuest.tag.settlement, lang) }}</button>
+          <button
+              v-if="selectedGuest.tag.settlement.moved_to"
+              type="button" class="move-link"
+              @click="showBooking(selectedGuest.tag.settlement.moved_to.id)"
+          >⇄ {{ movedToLine(selectedGuest.tag.settlement, lang) }}</button>
         </div>
 
         <div class="info-section" v-if="canSeeField('description')">
@@ -117,6 +138,7 @@
       :model-value="showBookingForm"
       :value="bookingDraft"
       :is-edit="isEditMode"
+      :bookings="bookingList"
       @update:modelValue="v => showBookingForm = v"
       @submit="handleBookingSubmit"
       @cancel="handleBookingCancel"
@@ -134,6 +156,7 @@ import api from "../api.js";
 import BookingFormOverlay from "./BookingFormOverlay.vue";
 import { useSchedulerColumnSelection } from "../composables/useSchedulerColumnSelection";
 import { useCurrentUser, PERMISSIONS } from "../composables/useCurrentUser";
+import { checkInPayment, paymentLines, movedFromLine, movedToLine, money } from "../composables/settlement";
 
 // Права пользователя (роутер загружает их до открытия страницы)
 const { can, canSeeField } = useCurrentUser();
@@ -168,6 +191,9 @@ const translations = {
     actualCheckIn: 'Фактический заезд',
     actualCheckOut: 'Фактический выезд',
     sectionDescription: 'Описание:',
+    sectionSettlement: 'Расчёт с гостем:',
+    toCollect: 'Взять при заезде',
+    remainingHere: 'Остаток оплаты за эту квартиру',
     statuses: 'Статусы',
     copy: 'Копировать',
     copied: 'Скопировано!',
@@ -192,6 +218,9 @@ const translations = {
     actualCheckIn: 'Actual check-in',
     actualCheckOut: 'Actual check-out',
     sectionDescription: 'Description:',
+    sectionSettlement: 'Settlement:',
+    toCollect: 'Collect at check-in',
+    remainingHere: 'Remaining payment for this apartment',
     statuses: 'Statuses',
     copy: 'Copy',
     copied: 'Copied!',
@@ -263,6 +292,34 @@ async function copyGuestInfo() {
 }
 
 
+// Есть что показать сверх обычной «Оплаты при заезде»: комиссия или переезд
+function hasSettlementInfo(s) {
+  return !!s && !!(s.commission_total || s.moved_from || s.moved_to);
+}
+
+const calendarEvents = () => schedulerRef.value?.control.events.list ?? [];
+
+// Показывает в календаре вторую бронь переезда
+function showBooking(id) {
+  const event = calendarEvents().find(e => e.id === id);
+  if (!event) return;
+  selectedGuest.value = event;
+  const control = schedulerRef.value.control;
+  control.scrollTo(new DayPilot.Date(event.start).addDays(-1));
+  control.scrollToResource(event.resource);
+}
+
+// Расчёт брони зависит и от связанной: после изменения переезда перечитываем весь календарь
+async function reloadLinkedBookings(...settlements) {
+  if (!settlements.some(s => s?.moved_from || s?.moved_to)) return;
+  await loadEventsAll();
+  if (selectedGuest.value) {
+    selectedGuest.value = config.events.find(e => e.id === selectedGuest.value.id) ?? null;
+  }
+}
+
+// Снимок броней для выбора «откуда переезжает гость»
+const bookingList = ref([]);
 const showBookingForm = ref(false);
 const bookingDraft = ref(null);
 
@@ -366,6 +423,7 @@ const eventMenu = new DayPilot.Menu({
         if (res === "ok") {
           schedulerRef.value?.control.events.remove(event);
           schedulerRef.value?.control.message("Удалено");
+          await reloadLinkedBookings(event.data.tag?.settlement);
         } else if (res === "error") {
           schedulerRef.value?.control.message("Ошибка удаления");
         }
@@ -506,6 +564,19 @@ const config = reactive({
         isCheckedIn ? 'evt-checked-in' : '',
         isPaidToOwner ? 'evt-paid-to-owner' : 'evt-not-paid-to-owner',
       ].filter(Boolean).join(' ');
+    }
+
+    // Значок переезда
+    const settlement = args.data.tag?.settlement;
+    const moves = [movedFromLine(settlement, lang.value), movedToLine(settlement, lang.value)].filter(Boolean);
+    if (moves.length) {
+      args.data.areas = [...(args.data.areas || []), {
+        right: 4, bottom: 3, width: 18, height: 18,
+        visibility: "Visible",
+        cssClass: "evt-move",
+        html: "⇄",
+        toolTip: moves.join("; "),
+      }];
     }
 
     // Меню «Редактировать / Удалить» только для ролей с правом изменения
@@ -698,7 +769,9 @@ function openEditForm(event) {
       actual_check_out_time: t.reservation_info?.actual_check_out ? (extractTime(new DayPilot.Date(t.reservation_info.actual_check_out)) ?? '11:00:00') : '11:00:00',
     },
     statuses: t.statuses ?? [],
+    settlement: t.settlement ?? null,
   };
+  bookingList.value = [...calendarEvents()];
   showBookingForm.value = true;
 }
 
@@ -782,6 +855,7 @@ config.onTimeRangeSelected = async (args) => {
     },
     statuses: [],
   };
+  bookingList.value = [...calendarEvents()];
   showBookingForm.value = true;
 };
 
@@ -830,6 +904,7 @@ async function handleBookingSubmit(result) {
       actual_check_in:  actualCheckInWithTime  ? actualCheckInWithTime.toString()  + 'Z' : null,
       actual_check_out: actualCheckOutWithTime ? actualCheckOutWithTime.toString() + 'Z' : null,
     },
+    settlement: result.settlement,
   };
 
   if (isEditMode.value && editingEvent.value) {
@@ -843,6 +918,7 @@ async function handleBookingSubmit(result) {
       const newEnd   = addElevenHoursDP(updated.check_out);
 
       const ev = editingEvent.value;
+      const oldSettlement = ev.data.tag?.settlement;
       ev.data.start = newStart;
       ev.data.end = newEnd;
       ev.data.text = updated.name;
@@ -865,8 +941,10 @@ async function handleBookingSubmit(result) {
         reservationDescription: updated.reservationDescription,
         reservation_info: updated.reservation_info ?? null,
         statuses: ev.data.tag?.statuses ?? [],
+        settlement: updated.settlement ?? null,
       };
       schedulerRef.value?.control.events.update(ev);
+      await reloadLinkedBookings(oldSettlement, updated.settlement);
       schedulerRef.value?.control.message("Изменения сохранены");
     } catch {
       schedulerRef.value?.control.message("Ошибка обновления");
@@ -908,8 +986,10 @@ async function handleBookingSubmit(result) {
       reservationDescription: d.reservationDescription,
       reservation_info: d.reservation_info ?? null,
       statuses: d.statuses ?? [],
+      settlement: d.settlement ?? null,
     }
   });
+  await reloadLinkedBookings(d.settlement);
 
   showBookingForm.value = false;
   bookingDraft.value = null;
@@ -1047,6 +1127,7 @@ const loadEvents = async () => {
           reservationDescription: b.reservationDescription,
           reservation_info: b.reservation_info ?? null,
           statuses: b.statuses ?? [],
+          settlement: b.settlement ?? null,
         }
       });
     });
@@ -1104,6 +1185,7 @@ const loadEventsAll = async () => {
         reservationDescription: b.reservationDescription,
         reservation_info: b.reservation_info ?? null,
         statuses: b.statuses ?? [],
+        settlement: b.settlement ?? null,
       }
     });
   });
@@ -1409,6 +1491,30 @@ onMounted(async () => {
 }
 .status-btn:not(:disabled):hover {
   filter: brightness(1.08);
+}
+/* Переезд между апартаментами */
+:deep(.evt-move) {
+  font-size: 14px;
+  line-height: 18px;
+  text-align: center;
+  color: #3538cd;
+  font-weight: 700;
+}
+.move-link {
+  display: block;
+  margin-top: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #3538cd;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.move-link:hover {
+  text-decoration: underline;
 }
 :deep(.scheduler_default_event_inner) {
   background: linear-gradient(to bottom, rgb(255, 255, 255) 0%, rgb(52, 221, 221) 100%) !important;

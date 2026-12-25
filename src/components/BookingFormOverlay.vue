@@ -260,6 +260,62 @@
               </div>
             </div>
 
+            <!-- ── Агент и переезд ── -->
+            <template v-if="canEditSettlement">
+              <div class="section-title">Агент и переезд</div>
+
+              <div class="double">
+                <div class="form-row">
+                  <label for="commission">Комиссия агента</label>
+                  <input
+                      id="commission"
+                      v-model="form.settlement.commission"
+                      inputmode="numeric"
+                      @blur="digitsOrEmptyNested('settlement', 'commission')"
+                      placeholder="0"
+                  />
+                </div>
+                <div class="form-row">
+                  <label for="agent_name">Имя агента</label>
+                  <input
+                      id="agent_name"
+                      v-model="form.settlement.agent_name"
+                      list="agent_names"
+                      maxlength="100"
+                      autocomplete="off"
+                  />
+                  <datalist id="agent_names">
+                    <option v-for="name in agentNames" :key="name" :value="name" />
+                  </datalist>
+                </div>
+              </div>
+              <p class="hint settlement-hint">
+                Комиссия не входит в Price: она прибавляется к сумме, которую платит гость.
+              </p>
+
+              <div class="form-row">
+                <label for="moved_from">Гость переезжает сюда из</label>
+                <select id="moved_from" v-model="form.settlement.moved_from_id" @change="onMoveSelected">
+                  <option :value="null">— нет переезда —</option>
+                  <option v-for="o in moveOptions" :key="o.id" :value="o.id">{{ o.label }}</option>
+                </select>
+                <p class="hint">
+                  {{ moveOptions.length ? 'Брони, которые заканчиваются в день этого заезда.' : 'В день этого заезда никто не выезжает.' }}
+                </p>
+                <p v-if="moveDateMismatch" class="err">
+                  Выезд из {{ selectedMove?.roomNumber }} не совпадает с этим заездом — проверьте даты.
+                </p>
+              </div>
+              <label v-if="form.settlement.moved_from_id" class="check-row">
+                <input type="checkbox" v-model="form.settlement.pays_separately" />
+                За эту квартиру гость платит при переезде, а не при первом заезде
+              </label>
+              <p v-if="value.settlement?.moved_to" class="hint settlement-hint">
+                Дальше гость переезжает в {{ value.settlement.moved_to.room_number }}
+                (связь меняется в той брони).
+              </p>
+            </template>
+
             <div class="form-info">
               <p class="hint">
                 В "Description" описывем всё что небходимо знать для заселения: предоплата 00000 бат оплачено, комиссия агента, имя агента, оплата при заезде, гость от собственника, депозит 300$ или 30000 руб переводом, гость от собственника, HomeExchange гость должен оплатить 2000 бат, имена гостей собственников если собственник не дал их контакты, возраст детей если есть, переезд в другие квартиры, детская кроватка или стульчик, оплачено через Букинг, оплачено через Аренби.
@@ -287,6 +343,9 @@ import { reactive, watch, onMounted, onBeforeUnmount, nextTick, ref, computed } 
 import VueTimepicker from 'vue3-timepicker';
 import 'vue3-timepicker/dist/VueTimepicker.css';
 import api from '../api.js';
+import { useCurrentUser } from '../composables/useCurrentUser';
+
+const canEditSettlement = useCurrentUser().canSeeField('settlement');
 
 /* ── Computed-обёртки для vue3-timepicker (HH:mm формат) ── */
 const checkInTimeObj = computed({
@@ -341,6 +400,8 @@ const props = defineProps({
   modelValue: { type: Boolean, required: true },
   value: { type: Object, required: true },
   isEdit: { type: Boolean, default: false },
+  // Брони календаря (события DayPilot) — из них выбирается, откуда переезжает гость
+  bookings: { type: Array, default: () => [] },
 });
 
 const emit = defineEmits(['update:modelValue', 'submit', 'cancel']);
@@ -369,7 +430,57 @@ const form = reactive({
     actual_check_out: null,
     actual_check_out_time: '11:00:00',
   },
+  settlement: {
+    commission: '',
+    agent_name: '',
+    moved_from_id: null,
+    pays_separately: false,
+  },
 });
+
+/* ── Переезд: из какой брони гость переезжает в эту ── */
+const dayOf = (d) => (d ? new DayPilot.Date(d).toString('yyyy-MM-dd') : '');
+
+const moveOptions = computed(() => {
+  const checkIn = dayOf(form.check_in);
+  const same = (e) => (e.tag?.phone && e.tag.phone === form.phone) || (e.text && e.text === form.name);
+  return props.bookings
+      .filter(e => e.id !== form.id)
+      .filter(e => {
+        if (e.id === form.settlement.moved_from_id) return true; // текущий выбор не теряем
+        if (e.resource === form.roomNumber) return false; // продление, а не переезд
+        const next = e.tag?.settlement?.moved_to;
+        return checkIn && dayOf(e.end) === checkIn && (!next || next.id === form.id);
+      })
+      .sort((a, b) => same(b) - same(a) || String(a.resource).localeCompare(String(b.resource)))
+      .map(e => ({
+        id: e.id,
+        roomNumber: e.resource,
+        end: e.end,
+        booking: e,
+        label: `${same(e) ? '★ ' : ''}${e.resource} — ${e.text}, ${dayOf(e.start)} → ${dayOf(e.end)}`,
+      }));
+});
+const selectedMove = computed(() => moveOptions.value.find(o => o.id === form.settlement.moved_from_id));
+const moveDateMismatch = computed(() => !!selectedMove.value && dayOf(selectedMove.value.end) !== dayOf(form.check_in));
+const agentNames = computed(() =>
+    [...new Set(props.bookings.map(e => e.tag?.settlement?.agent_name).filter(Boolean))].sort());
+
+// Гость тот же: в новой брони подставляем его данные и депозит, если они ещё не заполнены
+function onMoveSelected() {
+  const from = selectedMove.value?.booking;
+  if (!from) {
+    form.settlement.pays_separately = false;
+    return;
+  }
+  if (!form.name) form.name = from.text ?? '';
+  if (!form.phone) form.phone = from.tag?.phone ?? '';
+  const ri = from.tag?.reservation_info;
+  if (form.reservation_info.deposit === '' && ri?.deposit) {
+    form.reservation_info.deposit = String(ri.deposit);
+    form.reservation_info.deposit_currency = ri.deposit_currency || 'USD';
+  }
+}
 
 // Расширенные ошибки по каждому полю
 const errors = reactive({
@@ -416,6 +527,11 @@ watch(
       form.reservation_info.actual_check_in_time  = ri.actual_check_in_time  ?? '13:00:00';
       form.reservation_info.actual_check_out = ri.actual_check_out ? new DayPilot.Date(ri.actual_check_out) : null;
       form.reservation_info.actual_check_out_time = ri.actual_check_out_time ?? '11:00:00';
+      const s = v.settlement ?? {};
+      form.settlement.commission = s.commission ? String(s.commission) : '';
+      form.settlement.agent_name = s.agent_name ?? '';
+      form.settlement.moved_from_id = s.moved_from_id ?? null;
+      form.settlement.pays_separately = !!s.pays_separately;
       clearErrors();
       nextTick(() => firstInputRef.value?.focus());
     },
@@ -589,6 +705,13 @@ async function submit() {
         actual_check_out: form.reservation_info.actual_check_out,
         actual_check_out_time: form.reservation_info.actual_check_out_time,
       },
+      // без поля settlement бэкенд оставляет комиссию и переезд как есть
+      settlement: canEditSettlement ? {
+        commission: Number(form.settlement.commission || 0),
+        agent_name: form.settlement.agent_name,
+        moved_from_id: form.settlement.moved_from_id,
+        pays_separately: form.settlement.pays_separately,
+      } : undefined,
     });
     close();
   } finally {
@@ -700,7 +823,7 @@ label {
   color: #374151;
   letter-spacing: .2px;
 }
-input, textarea {
+input, textarea, select {
   border: 1px solid #d7dce5;
   border-radius: 8px;
   padding: 8px 10px;
@@ -719,6 +842,21 @@ input:focus, textarea:focus {
 input.invalid, textarea.invalid {
   border-color: #d9343a;
   background: #fff;
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.check-row input {
+  width: auto;
+  flex-shrink: 0;
+}
+p.settlement-hint {
+  margin: -8px 0 12px;
 }
 textarea {
   resize: vertical;
